@@ -1,0 +1,47 @@
+[project]
+name = "federated-learning"
+version = "1.0.0"
+description = "Compute-to-Data and Federated Learning services for the Dataset Provenance and Licensing Platform"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "flwr==1.47.0",
+    "torch==2.16.0",
+    "numpy>=2,<3",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "cryptography",
+    "pydantic-settings>=2.10",
+    "pyjwt>=2.10",
+    "web3>=7",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "req(*ids): SRS requirements that a test checks",
+    "training: runs real PyTorch or Flower training",
+]

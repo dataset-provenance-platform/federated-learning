@@ -12,8 +12,9 @@ Keeping raw data local reduces exposure but does not by itself guarantee privacy
 
 ## Tech stack
 
-- Python, PyTorch (model and centralized baseline)
+- Python, PyTorch on the CPU (models and centralized baseline)
 - Flower (federated coordination)
+- FastAPI (HTTP services)
 
 ## Scope
 
@@ -21,15 +22,57 @@ Keeping raw data local reduces exposure but does not by itself guarantee privacy
 - A centralized baseline for comparison.
 - Metrics: accuracy, macro F1-score, training time, and communication volume.
 
-## Getting started (planned)
+## Getting started
 
-Implementation is in progress. Intended steps:
+The Docker setup in the [api](https://github.com/dataset-provenance-platform/api) repository starts
+three nodes, the aggregation server and the evaluation environment. To work on this repository alone:
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-# start the server, then the simulated clients
+uv sync
+uv run pytest                                    # includes real training, about a minute
+uv run ruff check . && uv run ruff format --check .
+uv run python -m scripts.prepare_data            # writes data/parts and data/evaluation
+uv run python -m scripts.add_dataset data/parts/amharic-news-1.csv
+uv run uvicorn node_agent.app:create_app --factory --port 7001
 ```
+
+`.env.example` lists the settings of each service.
+
+## How a node protects its data
+
+- Datasets are stored encrypted with a key that only this node has.
+- A job starts only with the node's API key, a job token signed by the backend, an installed
+  template, and an approval that the node reads from the blockchain itself.
+- The dataset is decrypted into a memory folder for the time of the job. It is deleted afterwards,
+  and again when the agent starts.
+- Each job runs in its own process, so cancelling it really stops it.
+- Only model parameters and aggregate metrics leave the node.
+
+Federated Learning alone is not complete privacy: model updates can still reveal something about the
+data. No extra safeguard, such as secure aggregation or differential privacy, is active, and the
+results page says so.
+
+## Structure
+
+| Folder | Content |
+|---|---|
+| `node_agent` | HTTP service on each data-owner node, encrypted store, C2D and FL workers |
+| `aggregation` | Flower server with weighted Federated Averaging |
+| `evaluator` | Centralized baseline and scoring on the held-out test set |
+| `training` | Templates, features, models and metrics that all three share |
+| `common` | Job tokens, clock, HTTP errors, child processes |
+| `scripts` | Prepares the data and adds a dataset to a node |
+
+## Nodes on other computers
+
+Set `FLOWER_CERTIFICATE_FILE`, `FLOWER_KEY_FILE` and `FLOWER_CA_FILE` on the aggregation server and
+`FLOWER_CA_FILE` on each node, and put each node agent behind HTTPS.
+
+## Data
+
+The Amharic part of [MasakhaNEWS](https://github.com/masakhane-io/masakhane-news) is downloaded at
+setup and never committed. Without a network, generated Amharic sentences are used. Check the license
+of a dataset before you use it.
 
 ---
 
