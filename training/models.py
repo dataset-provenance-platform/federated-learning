@@ -1,4 +1,4 @@
-"""The two small text classifiers (DC-7)."""
+"""The two installed text classifiers (DC-7), and the way to models that researchers designed."""
 
 from collections.abc import Sequence
 from typing import Protocol
@@ -6,6 +6,8 @@ from typing import Protocol
 import torch
 from torch import Tensor, nn
 
+from training.design import ModelDesign
+from training.designed import DesignedClassifier
 from training.features import character_groups, characters
 
 INITIAL_SEED = 7
@@ -70,7 +72,9 @@ _CLASSES: dict[str, type[nn.Module]] = {
 }
 
 
-def build(template_id: str, label_count: int) -> nn.Module:
+def build(template_id: str, label_count: int, design: ModelDesign | None = None) -> nn.Module:
     """A new model. Every party starts from the same values."""
     torch.manual_seed(INITIAL_SEED)
+    if design is not None:
+        return DesignedClassifier(design, label_count)
     return _CLASSES[template_id](label_count)

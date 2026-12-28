@@ -11,6 +11,8 @@ from pydantic import Field
 from common import clock
 from common.http import UUID_PATTERN, Message, ServiceError
 from common.jobs import Job, JobStore, empty
+from common.own_model import OwnModel, open_package
+from common.sealing import ServiceKey
 from common.tokens import InvalidToken, JobToken, read_token
 from node_agent.chain import Approvals, ChainUnavailable
 from node_agent.config import NodeSettings
@@ -28,6 +30,8 @@ class JobOrder(Message):
     hyperparameters: dict[str, float]
     job_token: str = Field(max_length=4_000)
     aggregation_server: str | None = Field(default=None, max_length=200)
+    # Only for a researcher's own model
+    model: OwnModel | None = None
 
 
 class Refused(ServiceError):
@@ -44,10 +48,15 @@ class NodeAgent:
         # Remove what an unexpected stop left behind, before any job is accepted (FR-088b).
         empty(settings.work_dir)
         self.jobs = JobStore(settings.result_dir)
+        self._key = ServiceKey()
 
     def health(self) -> dict[str, Any]:
         disk = shutil.disk_usage(self._settings.result_dir)
-        return {"nodeId": self._settings.node_id, "freeDiskBytes": disk.free}
+        return {
+            "nodeId": self._settings.node_id,
+            "freeDiskBytes": disk.free,
+            "modelKey": self._key.public,
+        }
 
     def start_c2d(self, order: JobOrder) -> None:
         self._start(order, "node_agent.c2d_worker", C2D_PARAMETERS)
@@ -70,17 +79,23 @@ class NodeAgent:
             if self.jobs.get(order.job_id):
                 return  # The backend repeats an order when it missed the answer.
             try:
-                self._authorize(order, parameters)
+                package = self._authorize(order, parameters)
                 if self.jobs.active():
                     raise ServiceError(503, "busy", "The node is running another job")
-                self._run(order, module)
+                self._run(order, module, package)
             except ServiceError as refusal:
                 self._log(order.job_id, order.request_id, "refused", refusal.message)
                 raise
-            self._log(order.job_id, order.request_id, "accepted", "All checks passed")
+            passed = "All checks passed"
+            if order.model:
+                passed += f", also for the researcher's model {order.model.reference}"
+            self._log(order.job_id, order.request_id, "accepted", passed)
 
-    def _authorize(self, order: JobOrder, parameters: tuple[str, ...]) -> None:
-        """The checks of FR-087. The first one that fails refuses the job."""
+    def _authorize(self, order: JobOrder, parameters: tuple[str, ...]) -> bytes | None:
+        """The checks of FR-087. The first one that fails refuses the job.
+
+        Returns the decrypted package when the job trains a researcher's own model.
+        """
         try:
             token = read_token(order.job_token, self._public_key)
         except InvalidToken as error:
@@ -92,6 +107,8 @@ class NodeAgent:
             dataset_handle=order.dataset_handle,
             template_id=order.template_id,
             hyperparameters=order.hyperparameters,
+            model_ref=order.model.reference if order.model else None,
+            result_key=order.model.result_key if order.model else None,
         )
         if token != expected:
             raise Refused("The job token was not issued for this job on this node")
@@ -100,14 +117,22 @@ class NodeAgent:
         problem = problem_with(order.template_id, order.hyperparameters, parameters)
         if problem:
             raise Refused(problem)
+        package = open_package(order.template_id, order.model, self._key, order.job_id)
+        self._check_approvals(order)
+        return package
+
+    def _check_approvals(self, order: JobOrder) -> None:
+        """Ask the blockchain itself. A mistake or a break-in at the backend is not enough."""
+        request_id, model = order.request_id, order.model
         try:
-            approved = self._approvals.is_approved(order.request_id)
+            if not self._approvals.is_approved(request_id):
+                raise Refused("The blockchain does not confirm the approval of this request")
+            if model and not self._approvals.is_model_approved(request_id, model.reference):
+                raise Refused("The blockchain does not confirm the approval of this model")
         except ChainUnavailable as error:
             raise ServiceError(503, "chain_unavailable", str(error)) from error
-        if not approved:
-            raise Refused("The blockchain does not confirm the approval of this request")
 
-    def _run(self, order: JobOrder, module: str) -> None:
+    def _run(self, order: JobOrder, module: str, package: bytes | None) -> None:
         """Decrypt into the work folder and start the job. The copy never outlives the job."""
         settings, work = self._settings, self._settings.work_dir / order.job_id
         facts = self.vault.facts(order.dataset_handle)
@@ -118,7 +143,8 @@ class NodeAgent:
             copy = work / "dataset"
             copy.touch(mode=0o600)
             copy.write_bytes(self.vault.open(order.dataset_handle))
-            details = order.model_dump(by_alias=True) | {
+            details = order.model_dump(by_alias=True, exclude={"model"}) | {
+                "model": order.model.facts() if order.model else None,
                 "workingCopy": str(copy.resolve()),
                 "format": facts["format"],
                 "caFile": str(settings.flower_ca_file.resolve()) if settings.flower_ca_file else "",
@@ -131,6 +157,7 @@ class NodeAgent:
                 threads=settings.training_threads,
                 time_limit_minutes=settings.max_job_minutes,
                 on_end=lambda: self._clean(order.job_id, work),
+                private={"package": package} if package else None,
             )
         except DatasetUnavailable as error:
             shutil.rmtree(work, ignore_errors=True)

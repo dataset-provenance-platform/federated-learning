@@ -26,16 +26,20 @@ C2D = {"epochs": 3, "learningRate": 0.01, "batchSize": 32}
 
 
 class FakeApprovals:
-    """Answers like the contract's isApproved."""
+    """Answers like the two contracts."""
 
     def __init__(self) -> None:
         self.approved = True
+        self.approved_models: set[str] = set()
         self.error: Exception | None = None
 
     def is_approved(self, request_id: str) -> bool:
         if self.error:
             raise self.error
         return self.approved
+
+    def is_model_approved(self, request_id: str, reference: str) -> bool:
+        return self.is_approved(request_id) and reference in self.approved_models
 
 
 def pem(key: Ed25519PrivateKey) -> str:
@@ -69,6 +73,9 @@ class Backend:
         now = int(time.time())
         names = ("jobId", "requestId", "datasetHandle", "templateId", "hyperparameters")
         values = {name: body[name] for name in names}
+        if body.get("model"):
+            values["modelRef"] = body["model"]["reference"]
+            values["resultKey"] = body["model"]["resultKey"]
         values |= {"iss": ISSUER, "aud": node_id, "iat": now, "exp": now + lifetime} | claims
         return jwt.encode(values, self.private_key, algorithm="EdDSA")
 

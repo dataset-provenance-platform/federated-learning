@@ -6,6 +6,7 @@ input of the model without telling each other which words their datasets contain
 
 import unicodedata
 import zlib
+from collections.abc import Iterable
 
 MAX_CHARACTERS = 1_500
 
@@ -31,7 +32,12 @@ def character_groups(text: str, buckets: int, sizes: tuple[int, ...] = (2, 3, 4)
     return found
 
 
+def numbered(pieces: Iterable[str], buckets: int) -> list[int]:
+    """The bucket of each piece in order. Bucket 0 is kept for places without a piece."""
+    return [1 + bucket(piece, buckets - 1) for piece in pieces]
+
+
 def characters(text: str, buckets: int, length: int) -> list[int]:
     """The first characters in order. Bucket 0 fills up short texts."""
-    found = [1 + bucket(character, buckets - 1) for character in normalize(text)[:length]]
+    found = numbered(normalize(text)[:length], buckets)
     return found + [0] * (length - len(found))

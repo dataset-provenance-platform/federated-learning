@@ -8,11 +8,13 @@ import numpy as np
 from flwr.client import NumPyClient, start_client
 from flwr.common import Scalar
 
+from common.own_model import package_of
 from common.worker import JobFailed, Worker, run
 from node_agent.vault import load_working_copy
 from training.catalog import SPLIT_SEED
 from training.data import UnreadableDataset, split
 from training.engine import Trainer
+from training.package import Package
 
 JOIN_SECONDS = 60
 Parameters = list[np.ndarray]
@@ -21,12 +23,12 @@ Parameters = list[np.ndarray]
 class NodeClient(NumPyClient):
     """Trains on the local data. Only parameters, counts and losses leave the node."""
 
-    def __init__(self, order: dict) -> None:
+    def __init__(self, order: dict, own: Package | None) -> None:
         examples = load_working_copy(order)
         training, validation = split(examples)
         self._order = order
         self._trainer = Trainer(
-            order["templateId"], examples.label_names(), order["hyperparameters"]
+            order["templateId"], examples.label_names(), order["hyperparameters"], own
         )
         self._training = self._trainer.encode(training)
         self._validation = self._trainer.encode(validation)
@@ -74,7 +76,7 @@ def wait_for_server(address: str, certificates: bytes | None, seconds: float) ->
 def work(worker: Worker) -> None:
     order = worker.order
     try:
-        client = NodeClient(order)
+        client = NodeClient(order, package_of(worker.private))
     except (UnreadableDataset, OSError) as error:
         raise JobFailed("the dataset could not be read", dataset_unavailable=True) from error
     certificates = Path(order["caFile"]).read_bytes() if order["caFile"] else None

@@ -9,7 +9,9 @@ from pydantic import Field
 
 from common.http import UUID_PATTERN, VERSION, Message, ServiceError, key_check, use_error_format
 from common.jobs import Job, JobStore
-from evaluator.config import FL_MODEL_FILE, EvaluatorSettings
+from common.own_model import OwnModel, open_package
+from common.sealing import CannotOpen, ServiceKey
+from evaluator.config import EvaluatorSettings
 from training.catalog import FL_PARAMETERS, problem_with
 
 
@@ -20,6 +22,8 @@ class EvaluationOrder(Message):
     label_names: list[str] = Field(min_length=2, max_length=100)
     # The baseline uses as many examples as the federated job, so that the comparison is fair.
     training_examples: int = Field(ge=1)
+    # Only for a researcher's own model. The federated model is then encrypted as well.
+    model: OwnModel | None = None
 
 
 def create_app(settings: EvaluatorSettings | None = None) -> FastAPI:
@@ -41,11 +45,26 @@ def create_app(settings: EvaluatorSettings | None = None) -> FastAPI:
 def _routes(jobs: JobStore, settings: EvaluatorSettings) -> APIRouter:
     router = APIRouter()
     uploaded: dict[str, bytes] = {}
+    key = ServiceKey()
+
+    def private_parts(order: EvaluationOrder) -> dict[str, bytes]:
+        federated = uploaded.pop(order.evaluation_id, None)
+        if federated is None:
+            raise ServiceError(409, "model_missing", "Send the federated model first")
+        package = open_package(order.template_id, order.model, key, order.evaluation_id)
+        if package is None:
+            return {"federated": federated}
+        try:
+            opened = key.open(federated, order.evaluation_id)
+        except CannotOpen as error:
+            raise ServiceError(503, "key_changed", "Send the federated model again") from error
+        return {"federated": opened, "package": package}
 
     @router.get("/health", summary="Version of the service")
     def health() -> dict[str, str]:
         ready = (settings.evaluation_data_dir / "dataset.json").exists()
-        return {"version": VERSION, "dataset": "ready" if ready else "missing"}
+        dataset = "ready" if ready else "missing"
+        return {"version": VERSION, "dataset": dataset, "modelKey": key.public}
 
     @router.put("/evaluations/{evaluation_id}/model", summary="Send the federated model")
     def upload(
@@ -63,20 +82,17 @@ def _routes(jobs: JobStore, settings: EvaluatorSettings) -> APIRouter:
             if jobs.get(order.evaluation_id) is None:
                 if jobs.active():
                     raise ServiceError(503, "busy", "Another baseline is being trained")
-                model = uploaded.pop(order.evaluation_id, None)
-                if model is None:
-                    raise ServiceError(409, "model_missing", "Send the federated model first")
-                folder = jobs.new_folder(order.evaluation_id)
-                (folder / FL_MODEL_FILE).write_bytes(model)
+                private = private_parts(order)
                 jobs.add(
                     Job(
                         order.evaluation_id,
                         "evaluator.baseline_worker",
-                        folder,
-                        order.model_dump(by_alias=True)
+                        jobs.new_folder(order.evaluation_id),
+                        order.model_dump(by_alias=True, exclude={"model"})
                         | {"dataDir": str(settings.evaluation_data_dir.resolve())},
                         threads=settings.training_threads,
                         time_limit_minutes=settings.max_job_minutes,
+                        private=private,
                     )
                 )
         return {"evaluationId": order.evaluation_id}

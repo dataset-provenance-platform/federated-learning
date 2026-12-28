@@ -23,6 +23,9 @@ class JobToken:
     dataset_handle: str
     template_id: str
     hyperparameters: dict[str, Any]
+    # Only for a researcher's own model: its fingerprint, and the key that encrypts the result
+    model_ref: str | None = None
+    result_key: str | None = None
 
 
 def read_token(token: str, public_key: str) -> JobToken:
@@ -52,6 +55,8 @@ def read_token(token: str, public_key: str) -> JobToken:
             dataset_handle=claims["datasetHandle"],
             template_id=claims["templateId"],
             hyperparameters=claims["hyperparameters"],
+            model_ref=claims.get("modelRef"),
+            result_key=claims.get("resultKey"),
         )
     except (jwt.InvalidTokenError, KeyError, TypeError) as error:
         raise InvalidToken("The job token is not valid") from error

@@ -25,7 +25,7 @@ from flwr.server.client_manager import ClientManager
 from flwr.server.client_proxy import ClientProxy
 from flwr.server.strategy import FedAvg
 
-from common.worker import JobFailed
+from common.worker import JobFailed, check_stable
 from training.catalog import SPLIT_SEED
 from training.metrics import Counts
 
@@ -115,6 +115,8 @@ class ProvenanceFedAvg(FedAvg):
         current.responding = sorted(self._requests[client.cid] for client, _ in results)
         if len(results) < MINIMUM_UPDATES:
             self._too_few(current.responding)
+        for _, answer in results:
+            check_stable(float(answer.metrics.get("trainingLoss", 0)))
         current.training_examples = sum(answer.num_examples for _, answer in results)
         current.bytes_received += sum(size(answer.parameters) for _, answer in results)
         # Averages the parameters, weighted by the example count of each client.
@@ -149,6 +151,7 @@ class ProvenanceFedAvg(FedAvg):
             Counts(*json.loads(str(answer.metrics["counts"]))) for _, answer in results
         )
         loss = sum(answer.loss * answer.num_examples for _, answer in results) / examples
+        check_stable(loss)
         scores = {"accuracy": counts.accuracy, "macroF1": counts.macro_f1, "loss": loss}
         current = self._round
         self._total_bytes += current.bytes_sent + current.bytes_received

@@ -10,6 +10,7 @@ from flwr.server.client_manager import ClientManager
 
 from aggregation.config import BEGIN_FILE
 from aggregation.strategy import ProvenanceFedAvg
+from common.own_model import package_of
 from common.tokens import InvalidToken, read_token
 from common.worker import JobFailed, Worker, run
 from training.engine import Trainer
@@ -18,7 +19,8 @@ from training.model_file import write_model
 
 def work(worker: Worker) -> None:
     order = worker.order
-    trainer = Trainer(order["templateId"], order["labelNames"], order["hyperparameters"])
+    own = package_of(worker.private)
+    trainer = Trainer(order["templateId"], order["labelNames"], order["hyperparameters"], own)
     public_key = Path(order["publicKeyFile"]).read_text()
 
     def wait_for_clients(manager: ClientManager) -> list[str]:

@@ -27,6 +27,9 @@ class NodeSettings(BaseSettings):
     chain_rpc_url: str = "http://127.0.0.1:8545"
     contract_address: str = ""
     contract_address_file: Path | None = None
+    # The second contract, which keeps the owners' decisions about researchers' own models
+    model_contract_address: str = ""
+    model_contract_address_file: Path | None = None
 
     # CA certificate of the aggregation server, for nodes on other computers (CI-4)
     flower_ca_file: Path | None = None
