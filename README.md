@@ -42,11 +42,32 @@ uv run uvicorn node_agent.app:create_app --factory --port 7001
 
 - Datasets are stored encrypted with a key that only this node has.
 - A job starts only with the node's API key, a job token signed by the backend, an installed
-  template, and an approval that the node reads from the blockchain itself.
+  template or an approved own model, and an approval that the node reads from the blockchain itself.
 - The dataset is decrypted into a memory folder for the time of the job. It is deleted afterwards,
   and again when the agent starts.
 - Each job runs in its own process, so cancelling it really stops it.
 - Only model parameters and aggregate metrics leave the node.
+
+## Researchers' own models
+
+A researcher can train an installed template or a model of their own. An own model is a **design**: a
+list of known layers with limited settings, and optionally starting weights. It is data, never code.
+
+- `training/design.py` holds the rules. The node checks them again before every job.
+- `training/designed.py` builds the network from a design. `training/pytorch_code.py` writes the same
+  network as plain PyTorch code, so that a researcher can use a result without the platform.
+- `training/package.py` puts a design and its starting weights into one file. The SHA-256 hash of the
+  file is the fingerprint that the owner approves and the blockchain keeps.
+- `common/sealing.py` encrypts the package for one service and one job. A service decrypts it in
+  memory and passes it to the training process through a pipe, so it is never written to a disk. The
+  trained model is encrypted for the backend before it is stored.
+- The node asks the blockchain whether the owner approved exactly this model for this request.
+
+Someone who controls the node's computer completely could still read the memory of a running job. The
+rules are written down in the `docs` repository, in `own-models.md`.
+
+`design.py`, `package.py` and `pytorch_code.py` exist in the `api` repository as well. Change both
+copies together: a test in `api` compares them.
 
 Federated Learning alone is not complete privacy: model updates can still reveal something about the
 data. No extra safeguard, such as secure aggregation or differential privacy, is active, and the
@@ -59,8 +80,8 @@ results page says so.
 | `node_agent` | HTTP service on each data-owner node, encrypted store, C2D and FL workers |
 | `aggregation` | Flower server with weighted Federated Averaging |
 | `evaluator` | Centralized baseline and scoring on the held-out test set |
-| `training` | Templates, features, models and metrics that all three share |
-| `common` | Job tokens, clock, HTTP errors, child processes |
+| `training` | Templates, own designs, features, models and metrics that all three share |
+| `common` | Job tokens, encryption between services, clock, HTTP errors, child processes |
 | `scripts` | Prepares the data and adds a dataset to a node |
 
 ## Nodes on other computers
