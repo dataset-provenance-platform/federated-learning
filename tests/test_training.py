@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tests.samples import csv_file, make_rows
-from training.catalog import C2D_PARAMETERS, FL_PARAMETERS, TEMPLATES, problem_with
+from training.catalog import C2D_PARAMETERS, FL_PARAMETERS, OWN_DESIGN, TEMPLATES, problem_with
 from training.data import UnreadableDataset, read_examples, sample, split
 from training.engine import Trainer
 from training.metrics import Counts
@@ -83,7 +83,7 @@ def test_settings_outside_the_template_are_refused() -> None:
 
 @req("FR-090", "SI-5", "DC-7")
 @pytest.mark.training
-@pytest.mark.parametrize("template_id", TEMPLATES)
+@pytest.mark.parametrize("template_id", sorted(TEMPLATES.keys() - {OWN_DESIGN}))
 def test_each_template_learns_and_repeats_exactly(template_id: str) -> None:
     training, validation = split(read_examples(csv_file(400), "CSV"))
 

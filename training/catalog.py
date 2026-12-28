@@ -2,7 +2,9 @@
 
 from typing import Any
 
-TEMPLATES = {"text-embedding-bag": "1.0", "text-cnn": "1.0"}
+# Builds the network from a researcher's design, which comes with the job as data.
+OWN_DESIGN = "own-design"
+TEMPLATES = {"text-embedding-bag": "1.0", "text-cnn": "1.0", OWN_DESIGN: "1.0"}
 
 SPLIT_SEED = 42
 TRAINING_SHARE = 0.8

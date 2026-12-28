@@ -1,5 +1,6 @@
 """One way to train and score a model, used by the nodes and by the baseline."""
 
+import math
 import random
 import time
 from collections.abc import Callable
@@ -13,6 +14,10 @@ from torch import Tensor, nn
 from training import models
 from training.data import Examples
 from training.metrics import Counts
+from training.package import Package
+
+# Limits each correction of an own design, because deep and recurrent networks need it.
+LARGEST_CORRECTION = 1.0
 
 
 @dataclass(frozen=True)
@@ -41,13 +46,31 @@ class Score:
 
 
 class Trainer:
-    def __init__(self, template_id: str, label_names: list[str], settings: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        template_id: str,
+        label_names: list[str],
+        settings: dict[str, Any],
+        own: Package | None = None,
+    ) -> None:
         torch.use_deterministic_algorithms(True)
         self.label_names = label_names
-        self.model = models.build(template_id, len(label_names))
+        self.design = own.design if own else None
+        self.model = models.build(template_id, len(label_names), self.design)
+        if own:
+            self._start_from(own)
         self._batch_size = int(settings["batchSize"])
         self._learning_rate = float(settings["learningRate"])
         self._loss = nn.CrossEntropyLoss()
+
+    def _start_from(self, own: Package) -> None:
+        """Use the researcher's starting weights, and the output layer only for equal labels."""
+        chosen = {
+            name: torch.from_numpy(value.copy())
+            for name, value in own.weights.items()
+            if own.label_names == self.label_names or not name.startswith("output.")
+        }
+        self.model.load_state_dict(self.model.state_dict() | chosen, strict=True)
 
     def encode(self, examples: Examples) -> Encoded:
         positions = {name: index for index, name in enumerate(self.label_names)}
@@ -62,7 +85,10 @@ class Trainer:
         seed: int,
         after_epoch: Callable[[int, float], None] = lambda epoch, seconds: None,
     ) -> float:
-        """Train and return the mean training loss of the last epoch."""
+        """Train and return the mean training loss of the last epoch.
+
+        An unstable training stops early, and its loss is not a finite number.
+        """
         optimizer = torch.optim.Adam(self.model.parameters(), lr=self._learning_rate)
         shuffler, mean_loss = random.Random(seed), 0.0
         for epoch in range(1, epochs + 1):
@@ -75,9 +101,13 @@ class Trainer:
                 optimizer.zero_grad()
                 loss = self._loss(*self._forward(examples, chosen))
                 loss.backward()
+                if self.design:
+                    nn.utils.clip_grad_norm_(self.model.parameters(), LARGEST_CORRECTION)
                 optimizer.step()
                 total += loss.item() * len(chosen)
             mean_loss = total / len(order)
+            if not math.isfinite(mean_loss):
+                break
             after_epoch(epoch, time.perf_counter() - started)
         return mean_loss
 

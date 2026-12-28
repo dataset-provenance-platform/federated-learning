@@ -13,34 +13,25 @@ import numpy as np
 
 from training.catalog import TEMPLATES
 from training.engine import Trainer
-
-DESCRIPTION = "model.json"
-_FIXED_TIME = (1980, 1, 1, 0, 0, 0)
+from training.package import DESCRIPTION, archive
 
 
 def write_model(trainer: Trainer, template_id: str) -> bytes:
-    description = {
+    description: dict[str, Any] = {
         "templateId": template_id,
         "templateVersion": TEMPLATES[template_id],
         "labelNames": trainer.label_names,
     }
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
-        _add(archive, DESCRIPTION, json.dumps(description, ensure_ascii=False, indent=2).encode())
-        for name, value in zip(trainer.parameter_names(), trainer.parameters(), strict=True):
-            part = io.BytesIO()
-            np.lib.format.write_array(part, value, allow_pickle=False)
-            _add(archive, f"{name}.npy", part.getvalue())
-    return buffer.getvalue()
-
-
-def _add(archive: zipfile.ZipFile, name: str, content: bytes) -> None:
-    archive.writestr(zipfile.ZipInfo(name, _FIXED_TIME), content)
+    if trainer.design:
+        # Its researcher can read the file without the platform, and train it further.
+        description["design"] = trainer.design.model_dump(by_alias=True)
+    names, values = trainer.parameter_names(), trainer.parameters()
+    return archive(description, dict(zip(names, values, strict=True)))
 
 
 def read_model(content: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        description = json.loads(archive.read(DESCRIPTION))
+    with zipfile.ZipFile(io.BytesIO(content)) as source:
+        description = json.loads(source.read(DESCRIPTION))
     with np.load(io.BytesIO(content), allow_pickle=False) as stored:
         arrays = {name: stored[name] for name in stored.files if name != DESCRIPTION}
     return description, arrays
