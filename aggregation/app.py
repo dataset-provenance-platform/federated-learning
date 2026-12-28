@@ -11,6 +11,8 @@ from pydantic import Field
 from aggregation.config import BEGIN_FILE, AggregationSettings
 from common.http import UUID_PATTERN, VERSION, Message, ServiceError, key_check, use_error_format
 from common.jobs import Job, JobStore
+from common.own_model import OwnModel, open_package
+from common.sealing import ServiceKey
 from training.catalog import FL_PARAMETERS, problem_with
 
 
@@ -22,6 +24,8 @@ class FlOrder(Message):
     template_id: str
     hyperparameters: dict[str, float]
     label_names: list[str] = Field(min_length=2, max_length=100)
+    # Only for a researcher's own model
+    model: OwnModel | None = None
 
 
 class Participants(Message):
@@ -46,6 +50,7 @@ def create_app(settings: AggregationSettings | None = None) -> FastAPI:
 
 def _routes(jobs: JobStore, settings: AggregationSettings) -> APIRouter:
     router = APIRouter()
+    key = ServiceKey()
 
     def known(job_id: str) -> Job:
         job = jobs.get(job_id)
@@ -55,7 +60,8 @@ def _routes(jobs: JobStore, settings: AggregationSettings) -> APIRouter:
 
     @router.get("/health", summary="Version of the server")
     def health() -> dict[str, str]:
-        return {"version": VERSION, "state": "training" if jobs.active() else "idle"}
+        state = "training" if jobs.active() else "idle"
+        return {"version": VERSION, "state": state, "modelKey": key.public}
 
     @router.post("/jobs", status_code=202, summary="Start the Flower server for a job")
     def start(order: FlOrder) -> dict[str, str]:
@@ -66,7 +72,9 @@ def _routes(jobs: JobStore, settings: AggregationSettings) -> APIRouter:
             if jobs.get(order.job_id) is None:
                 if jobs.active():
                     raise ServiceError(409, "busy", "Another job is being aggregated")
-                details = order.model_dump(by_alias=True) | {
+                package = open_package(order.template_id, order.model, key, order.job_id)
+                details = order.model_dump(by_alias=True, exclude={"model"}) | {
+                    "model": order.model.facts() if order.model else None,
                     "flowerAddress": settings.flower_address,
                     "certificateFiles": settings.certificate_files(),
                     "publicKeyFile": str(settings.backend_public_key_file.resolve()),
@@ -79,6 +87,7 @@ def _routes(jobs: JobStore, settings: AggregationSettings) -> APIRouter:
                     details,
                     threads=settings.training_threads,
                     time_limit_minutes=settings.max_job_minutes,
+                    private={"package": package} if package else None,
                 )
                 jobs.add(job)
         return {"jobId": order.job_id}

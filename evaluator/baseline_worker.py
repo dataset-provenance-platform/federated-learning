@@ -4,12 +4,12 @@ import json
 import time
 from pathlib import Path
 
-from common.worker import JobFailed, Worker, run
-from evaluator.config import FL_MODEL_FILE
+from common.own_model import package_of
+from common.worker import JobFailed, Worker, check_stable, run
 from training.catalog import SPLIT_SEED
 from training.data import Examples, UnreadableDataset, read_examples, sample
 from training.engine import Trainer
-from training.model_file import read_model, write_model
+from training.model_file import read_model
 
 
 def work(worker: Worker) -> None:
@@ -17,28 +17,31 @@ def work(worker: Worker) -> None:
     folder, labels = Path(order["dataDir"]), order["labelNames"]
     training, test = _read(folder / "train.csv", labels), _read(folder / "test.csv", labels)
     training = sample(training, order["trainingExamples"])
-    description, arrays = read_model((worker.folder / FL_MODEL_FILE).read_bytes())
+    description, arrays = read_model(worker.private["federated"])
     if description["templateId"] != order["templateId"] or description["labelNames"] != labels:
         raise JobFailed("the trained model does not belong to this job")
 
-    federated = Trainer(order["templateId"], labels, settings)
+    own = package_of(worker.private)
+    federated = Trainer(order["templateId"], labels, settings, own)
     federated.load([arrays[name] for name in federated.parameter_names()])
     test_set = federated.encode(test)
 
     # As many passes over the data as each node made in the federated job.
-    baseline = Trainer(order["templateId"], labels, settings)
+    baseline = Trainer(order["templateId"], labels, settings, own)
     training_set, epochs = (
         baseline.encode(training),
         int(settings["rounds"] * settings["localEpochs"]),
     )
     started = time.perf_counter()
-    baseline.train(training_set, epochs, SPLIT_SEED)
+    check_stable(baseline.train(training_set, epochs, SPLIT_SEED))
     seconds = time.perf_counter() - started
 
     federated_score, baseline_score = federated.score(test_set), baseline.score(test_set)
-    worker.complete(
-        write_model(baseline, order["templateId"]),
-        {
+    check_stable(federated_score.loss + baseline_score.loss)
+    # Only the scores are kept. Nobody needs the model of the baseline.
+    worker.report(
+        "completed",
+        result={
             "federated": federated_score.values(),
             "baseline": baseline_score.values()
             | {
