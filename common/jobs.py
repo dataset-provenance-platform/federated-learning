@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from common.worker import EVENTS_FILE, MODEL_FILE, ORDER_FILE
+from common.worker import EVENTS_FILE, MODEL_FILE, ORDER_FILE, describe_private
 
 ROOT = Path(__file__).parents[1]
 STOP_SECONDS = 5
@@ -33,7 +33,9 @@ class Job:
         threads: int,
         time_limit_minutes: int,
         on_end: Callable[[], None] = lambda: None,
+        private: dict[str, bytes] | None = None,
     ) -> None:
+        """Private content goes from memory to memory. It is never written to the job folder."""
         self.id, self.folder = job_id, folder
         self._on_end = on_end
         self._started = time.monotonic()
@@ -45,15 +47,25 @@ class Job:
         with (folder / "process.log").open("wb") as log:
             self._process = subprocess.Popen(
                 [sys.executable, "-m", module, str(folder)],
+                stdin=subprocess.PIPE if private else subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 env=_child_environment(threads),
                 cwd=ROOT,
             )
+        if private:
+            threading.Thread(target=self._hand_over, args=(private,), daemon=True).start()
         threading.Thread(
             target=self._supervise, args=(time_limit_minutes * 60,), daemon=True
         ).start()
+
+    def _hand_over(self, private: dict[str, bytes]) -> None:
+        # The process may end before it has read everything, for example when it is cancelled.
+        with contextlib.suppress(OSError), self._process.stdin as channel:
+            channel.write(describe_private(private))
+            for content in private.values():
+                channel.write(content)
 
     def _supervise(self, limit_seconds: float) -> None:
         try:

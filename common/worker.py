@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -9,7 +10,9 @@ import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+from common.sealing import seal
 
 ORDER_FILE, EVENTS_FILE, MODEL_FILE = "order.json", "events.jsonl", "model.npz"
 
@@ -22,11 +25,32 @@ class JobFailed(Exception):
         self.reason, self.dataset_unavailable = reason, dataset_unavailable
 
 
+def check_stable(loss: float) -> None:
+    """Stop a training that has no usable result, with advice instead of a list of "NaN"."""
+    if not math.isfinite(loss):
+        raise JobFailed(
+            "the training became unstable: the error grew without end. "
+            "A smaller learning rate or a normalization layer usually helps"
+        )
+
+
+def describe_private(private: dict[str, bytes]) -> bytes:
+    """The first line of the private channel: the name and size of each part."""
+    return json.dumps({name: len(content) for name, content in private.items()}).encode() + b"\n"
+
+
+def _read_private(channel: IO[bytes]) -> dict[str, bytes]:
+    sizes = json.loads(channel.readline() or b"{}")
+    return {name: channel.read(size) for name, size in sizes.items()}
+
+
 class Worker:
     """One job in a process of its own, so that stopping it really stops all its work."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
+        # A researcher's model, for example. It exists only in the memory of this process.
+        self.private = _read_private(sys.stdin.buffer)
         self.order: dict[str, Any] = json.loads((folder / ORDER_FILE).read_text())
         self._events = (folder / EVENTS_FILE).open("a", encoding="utf-8")
 
@@ -35,6 +59,10 @@ class Worker:
         self._events.flush()
 
     def complete(self, model: bytes, result: dict[str, Any]) -> None:
+        """Keep the model until the backend fetches it. An own model is encrypted first."""
+        own = self.order.get("model")
+        if own:
+            model = seal(own["resultKey"], model, self.order["jobId"])
         partial = self.folder / f"{MODEL_FILE}.partial"
         partial.write_bytes(model)
         partial.replace(self.folder / MODEL_FILE)
