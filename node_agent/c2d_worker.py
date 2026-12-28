@@ -2,7 +2,8 @@
 
 import time
 
-from common.worker import JobFailed, Worker, run
+from common.own_model import package_of
+from common.worker import JobFailed, Worker, check_stable, run
 from node_agent.vault import load_working_copy
 from training.catalog import SPLIT_SEED
 from training.data import UnreadableDataset, split
@@ -17,13 +18,15 @@ def work(worker: Worker) -> None:
     except (UnreadableDataset, OSError) as error:
         raise JobFailed("the dataset could not be read", dataset_unavailable=True) from error
     training, validation = split(examples)
-    trainer = Trainer(order["templateId"], examples.label_names(), settings)
+    own = package_of(worker.private)
+    trainer = Trainer(order["templateId"], examples.label_names(), settings, own)
     training_set, validation_set = trainer.encode(training), trainer.encode(validation)
     started, last = time.perf_counter(), {}
 
     def after_epoch(epoch: int, seconds: float) -> None:
         nonlocal last
         score = trainer.score(validation_set)
+        check_stable(score.loss)
         last = score.values()
         worker.report(
             "metrics",
@@ -33,7 +36,7 @@ def work(worker: Worker) -> None:
             **last,
         )
 
-    trainer.train(training_set, int(settings["epochs"]), SPLIT_SEED, after_epoch)
+    check_stable(trainer.train(training_set, int(settings["epochs"]), SPLIT_SEED, after_epoch))
     worker.complete(
         write_model(trainer, order["templateId"]),
         last
